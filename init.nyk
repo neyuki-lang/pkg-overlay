@@ -1,0 +1,69 @@
+local native = require("@pkg/janis/overlay/native")
+
+-- Click-through, always-on-top animated images drawn over every window.
+--
+-- On Wayland it uses a wlr-layer-shell surface on the overlay layer (niri,
+-- sway, Hyprland, river, KDE, Wayfire; not GNOME). Elsewhere, and on GNOME
+-- through XWayland, it uses override-redirect X11 windows, which no window
+-- manager tiles or decorates. Nothing it shows takes focus or clicks.
+
+local overlay = {}
+
+export type ShowOptions = {
+    x: number?,         -- center, as a fraction of the screen width (random when nil)
+    y: number?,         -- center, as a fraction of the screen height (random when nil)
+    width: number?,     -- fraction of the screen width (default 0.3)
+    maxHeight: number?, -- fraction of the screen height (default 0.9)
+    duration: number?,  -- seconds on screen (default: whole loops, about 4 s; stills 5 s)
+    fade: number?,      -- fade-out seconds (default 0.35)
+    opacity: number?,   -- 0 to 1 (default 1)
+}
+
+-- Starts the overlay thread and returns the backend in use:
+-- "wayland-layer-shell", "x11" (composited) or "x11-shaped" (no compositor).
+-- `backend` is "auto" (default), "wayland" or "x11". Calling it again
+-- returns the running backend.
+function overlay.start(backend: string?): string
+    return native.start(backend)
+end
+
+-- The running backend, or nil before `start`.
+function overlay.backend(): string?
+    return native.backend()
+end
+
+-- Decodes an image (GIF, animated WebP/PNG, PNG, JPEG, BMP) from its bytes
+-- and puts it on screen. Returns an id for `remove`. Decoding errors raise.
+function overlay.show(data: buffer | string, options: ShowOptions?): number
+    return native.show(data, options)
+end
+
+-- Decodes without showing; returns width, height and frame count.
+function overlay.probe(data: buffer | string): (number, number, number)
+    return native.probe(data)
+end
+
+function overlay.remove(id: number)
+    native.remove(id)
+end
+
+-- Removes everything on screen.
+function overlay.clear()
+    native.clear()
+end
+
+-- How many images are on screen.
+function overlay.count(): number
+    return native.count()
+end
+
+-- The logical size of the screen images are placed on (0, 0 until known).
+function overlay.screen(): (number, number)
+    return native.screen()
+end
+
+function overlay.stop()
+    native.stop()
+end
+
+return overlay

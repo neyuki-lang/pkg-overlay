@@ -1,0 +1,77 @@
+name: CI
+
+# Builds the native library for every target the package ships, checks it,
+# and on a tag v<version> publishes the package with all the libraries.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  native:
+    name: Native (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04,     target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest,   target: x86_64-pc-windows-msvc }
+          - { os: windows-latest,   target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build and stage
+        run: TARGET=${{ matrix.target }} scripts/stage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: native/
+
+  lint:
+    name: Rust tests and clippy
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets
+      - run: cargo test
+
+  publish:
+    name: Publish
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [native, lint]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: git clone --depth 1 https://github.com/neyuki-lang/neyuki "$RUNNER_TEMP/neyuki"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ runner.temp }}/neyuki
+      - run: cargo build --release --no-default-features --manifest-path "$RUNNER_TEMP/neyuki/Cargo.toml"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: native
+      - name: Publish
+        env:
+          NEYUKI_TOKEN: ${{ secrets.NEYUKI_TOKEN }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          grep -q "^version = \"$version\"" neyuki.toml \
+            || { echo "neyuki.toml is not at version $version" >&2; exit 1; }
+          "$RUNNER_TEMP/neyuki/target/release/neyuki" pkg publish

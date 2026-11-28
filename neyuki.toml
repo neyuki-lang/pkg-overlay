@@ -1,0 +1,14 @@
+[package]
+name = "@janis/overlay"
+version = "0.1.0"
+description = "Click-through, always-on-top animated image overlays (wlr-layer-shell on Wayland, override-redirect on X11, layered windows on Windows)"
+entry = "init.nyk"
+license = "MIT"
+keywords = ["overlay", "gif", "wayland", "x11", "layer-shell"]
+
+[native]
+abi = 2
+x86_64-linux = "native/x86_64-linux/libjanis_overlay.so"
+aarch64-linux = "native/aarch64-linux/libjanis_overlay.so"
+x86_64-windows = "native/x86_64-windows/janis_overlay.dll"
+aarch64-windows = "native/aarch64-windows/janis_overlay.dll"
