@@ -2,9 +2,11 @@
 //! never taking input or focus.
 //!
 //! A background thread owns the display connection (a wlr-layer-shell
-//! surface on Wayland, override-redirect windows on X11). The script thread
-//! decodes and scales images in `show` and hands finished sprites over a
-//! channel, so the overlay thread only blends frames and presents them.
+//! surface on Wayland, override-redirect windows on X11). `show` only checks
+//! the image's header on the script thread; a decode thread decodes and
+//! scales it and hands the finished sprite to the overlay thread, which only
+//! blends frames and presents them. Decoding a big GIF takes up to seconds,
+//! and doing it on the script thread froze the caller's UI meanwhile.
 
 use neyuki_ext::{Module, Table, Value, args};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -173,13 +175,39 @@ pub const MAX_SPRITES: usize = 12;
 
 // ---- shared state between the script thread and the overlay thread ----
 
+/// What the script thread queues for the decode thread. Everything goes
+/// through that one queue, so commands keep their order: an image shown
+/// before another stays below it, and a `remove` or `clear` sent after a
+/// `show` still applies to it.
+enum Job {
+    Show(ShowReq),
+    Cmd(Cmd),
+}
+
+/// A `show` call whose image is not decoded yet.
+struct ShowReq {
+    id: u64,
+    bytes: Vec<u8>,
+    width: f64,
+    max_height: f64,
+    duration: Option<f64>,
+    fade: Option<f64>,
+    x: Option<f64>,
+    y: Option<f64>,
+    opacity: f64,
+    /// `CLEARS` when it was queued: a `clear` drops the shows queued before it.
+    clears: u64,
+}
+
 struct Running {
-    tx: mpsc::Sender<Cmd>,
+    tx: mpsc::Sender<Job>,
     backend: String,
 }
 
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// How many times `clear` was called.
+static CLEARS: AtomicU64 = AtomicU64::new(0);
 pub static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 /// Logical size of the screen sprites are placed on, (0, 0) while unknown.
 pub static SCREEN: Mutex<(u32, u32)> = Mutex::new((0, 0));
@@ -217,8 +245,13 @@ fn start_backend(want: &str) -> Result<String, String> {
         let backend = ready_rx
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| "overlay backend did not start".to_string())??;
+        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("overlay-decode".into())
+            .spawn(move || decode_thread(jobs_rx, tx))
+            .map_err(|e| e.to_string())?;
         *running = Some(Running {
-            tx,
+            tx: jobs_tx,
             backend: backend.clone(),
         });
         Ok(backend)
@@ -282,13 +315,82 @@ fn stopped() {
     *RUNNING.lock().unwrap() = None;
 }
 
-fn send(cmd: Cmd) -> Result<(), String> {
+fn send(job: Job) -> Result<(), String> {
     let running = RUNNING.lock().unwrap();
     let r = running
         .as_ref()
         .ok_or("overlay is not started; call overlay.start() first")?;
-    r.tx.send(cmd)
+    r.tx.send(job)
         .map_err(|_| "overlay thread has stopped".to_string())
+}
+
+/// Decodes queued images in order and passes them, and every other command,
+/// on to the overlay thread. Ends with the overlay thread or on `Stop`.
+fn decode_thread(rx: mpsc::Receiver<Job>, tx: mpsc::Sender<Cmd>) {
+    while let Ok(job) = rx.recv() {
+        let cmd = match job {
+            Job::Cmd(cmd) => cmd,
+            Job::Show(req) => {
+                if req.clears != CLEARS.load(Ordering::Relaxed) {
+                    continue;
+                }
+                match prepare(req) {
+                    Ok(sprite) => Cmd::Show(sprite),
+                    Err(e) => {
+                        eprintln!("@janis/overlay: {e}");
+                        continue;
+                    }
+                }
+            }
+        };
+        let stop = matches!(cmd, Cmd::Stop);
+        if tx.send(cmd).is_err() || stop {
+            return;
+        }
+    }
+}
+
+/// Decodes and scales a queued image into a sprite (on the decode thread).
+fn prepare(req: ShowReq) -> Result<Sprite, String> {
+    let (sw, sh) = screen();
+    let max_w = (sw as f64 * req.width).round().max(8.0) as u32;
+    let max_h = (sh as f64 * req.max_height) as u32;
+    let decoded = decode::decode(&req.bytes, max_w, max_h.max(8))?;
+
+    let loop_time: Duration = decoded.frames.iter().map(|f| f.delay).sum();
+    let default_secs = if decoded.frames.len() > 1 {
+        // Whole loops, at least ~4 seconds of them.
+        let one = loop_time.as_secs_f64().max(0.05);
+        (one * (4.0 / one).ceil()).min(15.0)
+    } else {
+        5.0
+    };
+    let duration = req.duration.unwrap_or(default_secs).clamp(0.2, 120.0);
+    let fade = req.fade.unwrap_or(0.35).clamp(0.0, duration / 2.0);
+
+    // Without x/y: a random spot that keeps the whole sprite on screen.
+    let rand_axis = |size: u32, screen: u32| {
+        let half = (size as f64 / 2.0) / screen as f64;
+        if half >= 0.5 {
+            0.5
+        } else {
+            half + random_unit() * (1.0 - 2.0 * half)
+        }
+    };
+    let cx = req.x.unwrap_or_else(|| rand_axis(decoded.w, sw));
+    let cy = req.y.unwrap_or_else(|| rand_axis(decoded.h, sh));
+
+    Ok(Sprite {
+        id: req.id,
+        w: decoded.w,
+        h: decoded.h,
+        frames: decoded.frames,
+        cx: cx.clamp(0.0, 1.0),
+        cy: cy.clamp(0.0, 1.0),
+        duration: Duration::from_secs_f64(duration),
+        fade: Duration::from_secs_f64(fade),
+        opacity: req.opacity,
+    })
 }
 
 // ---- script-facing functions ----
@@ -335,57 +437,25 @@ fn bytes_arg(a: &[Value], index: usize, name: &str) -> Result<Vec<u8>, String> {
 }
 
 /// overlay.show(data, options?) -> id
+///
+/// Reads the image's header (bad data raises here) and queues the decoding,
+/// so it returns at once; the image appears when it is decoded.
 fn show(a: &[Value]) -> Result<i64, String> {
     let bytes = bytes_arg(a, 0, "data")?;
     let opts = args::opt_table_arg(a, 1, "options")?;
-    let (sw, sh) = screen();
-
-    let width_frac = field_f64(&opts, "width")?.unwrap_or(0.3).clamp(0.02, 1.0);
-    let max_w = (sw as f64 * width_frac).round().max(8.0) as u32;
-    let max_h = (sh as f64
-        * field_f64(&opts, "maxHeight")?
-            .unwrap_or(0.9)
-            .clamp(0.02, 1.0)) as u32;
-    let decoded = decode::decode(&bytes, max_w, max_h.max(8))?;
-
-    let loop_time: Duration = decoded.frames.iter().map(|f| f.delay).sum();
-    let default_secs = if decoded.frames.len() > 1 {
-        // Whole loops, at least ~4 seconds of them.
-        let one = loop_time.as_secs_f64().max(0.05);
-        (one * (4.0 / one).ceil()).min(15.0)
-    } else {
-        5.0
-    };
-    let duration = field_f64(&opts, "duration")?
-        .unwrap_or(default_secs)
-        .clamp(0.2, 120.0);
-    let fade = field_f64(&opts, "fade")?
-        .unwrap_or(0.35)
-        .clamp(0.0, duration / 2.0);
-
-    // Without x/y: a random spot that keeps the whole sprite on screen.
-    let rand_axis = |size: u32, screen: u32| {
-        let half = (size as f64 / 2.0) / screen as f64;
-        if half >= 0.5 {
-            0.5
-        } else {
-            half + random_unit() * (1.0 - 2.0 * half)
-        }
-    };
-    let cx = field_f64(&opts, "x")?.unwrap_or_else(|| rand_axis(decoded.w, sw));
-    let cy = field_f64(&opts, "y")?.unwrap_or_else(|| rand_axis(decoded.h, sh));
-
+    decode::probe(&bytes)?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    send(Cmd::Show(Sprite {
+    send(Job::Show(ShowReq {
         id,
-        w: decoded.w,
-        h: decoded.h,
-        frames: decoded.frames,
-        cx: cx.clamp(0.0, 1.0),
-        cy: cy.clamp(0.0, 1.0),
-        duration: Duration::from_secs_f64(duration),
-        fade: Duration::from_secs_f64(fade),
+        bytes,
+        width: field_f64(&opts, "width")?.unwrap_or(0.3).clamp(0.02, 1.0),
+        max_height: field_f64(&opts, "maxHeight")?.unwrap_or(0.9).clamp(0.02, 1.0),
+        duration: field_f64(&opts, "duration")?,
+        fade: field_f64(&opts, "fade")?,
+        x: field_f64(&opts, "x")?,
+        y: field_f64(&opts, "y")?,
         opacity: field_f64(&opts, "opacity")?.unwrap_or(1.0).clamp(0.0, 1.0),
+        clears: CLEARS.load(Ordering::Relaxed),
     }))?;
     Ok(id as i64)
 }
@@ -408,11 +478,12 @@ fn init(m: &mut Module) -> Result<(), String> {
     m.function("show", show)?;
     m.function("probe", probe)?;
     m.function("remove", |a| {
-        send(Cmd::Remove(args::int_arg(a, 0, "id")? as u64))
+        send(Job::Cmd(Cmd::Remove(args::int_arg(a, 0, "id")? as u64)))
     })?;
     m.function("clear", |_| {
         if RUNNING.lock().unwrap().is_some() {
-            send(Cmd::Clear)
+            CLEARS.fetch_add(1, Ordering::Relaxed);
+            send(Job::Cmd(Cmd::Clear))
         } else {
             Ok(())
         }
@@ -425,7 +496,7 @@ fn init(m: &mut Module) -> Result<(), String> {
     m.function("stop", |_| {
         let r = RUNNING.lock().unwrap().take();
         if let Some(r) = r {
-            let _ = r.tx.send(Cmd::Stop);
+            let _ = r.tx.send(Job::Cmd(Cmd::Stop));
         }
         Ok(())
     })?;

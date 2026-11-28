@@ -32,13 +32,17 @@ function overlay.backend(): string?
     return native.backend()
 end
 
--- Decodes an image (GIF, animated WebP/PNG, PNG, JPEG, BMP) from its bytes
--- and puts it on screen. Returns an id for `remove`. Decoding errors raise.
+-- Puts an image (GIF, animated WebP/PNG, PNG, JPEG, BMP) on screen from its
+-- bytes and returns an id for `remove`. It returns at once: only the header
+-- is read here (data that is not an image raises), and a background thread
+-- decodes and scales it, so the image appears a moment later. Images still
+-- stack in the order they were shown. Errors found while decoding go to stderr.
 function overlay.show(data: buffer | string, options: ShowOptions?): number
     return native.show(data, options)
 end
 
--- Decodes without showing; returns width, height and frame count.
+-- Reads the headers (no pixels are decoded, so it is cheap); returns width,
+-- height and frame count. Raises for data that is not a supported image.
 function overlay.probe(data: buffer | string): (number, number, number)
     return native.probe(data)
 end

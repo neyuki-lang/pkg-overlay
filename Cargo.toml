@@ -1,6 +1,6 @@
 [package]
 name = "janis-overlay"
-version = "0.1.0"
+version = "0.1.1"
 description = "The native library of @janis/overlay"
 publish = false
 edition = "2024"
@@ -13,6 +13,10 @@ crate-type = ["cdylib", "rlib"]
 neyuki-ext = "0.1"
 # Decodes GIF, animated WebP/PNG, JPEG and BMP into frames (pure Rust).
 image = { version = "0.25", default-features = false, features = ["gif", "png", "webp", "jpeg", "bmp"] }
+# The same versions `image` uses, for reading headers without decoding (probe).
+gif = "0.14"
+png = "0.18"
+image-webp = "0.2"
 
 # Linux overlays: wlr-layer-shell on Wayland, override-redirect windows on
 # X11. Both are pure-Rust protocol clients, so nothing is linked at build

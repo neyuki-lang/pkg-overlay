@@ -84,11 +84,60 @@ fn to_bgra_premul(img: &RgbaImage) -> Vec<u8> {
     out
 }
 
-/// Width, height and frame count without scaling.
+/// Width, height and frame count, read from the headers without decoding
+/// any pixels, so it is cheap enough to call on the script thread.
 pub fn probe(bytes: &[u8]) -> Result<(u32, u32, usize), String> {
-    let raw = raw_frames(bytes)?;
-    let (w, h) = raw[0].0.dimensions();
-    Ok((w, h, raw.len()))
+    let format = image::guess_format(bytes)
+        .map_err(|_| "not a supported image (GIF, PNG, WebP, JPEG, BMP)".to_string())?;
+    let (w, h, n) = match format {
+        ImageFormat::Gif => {
+            let mut opts = gif::DecodeOptions::new();
+            opts.skip_frame_decoding(true);
+            let mut d = opts
+                .read_info(Cursor::new(bytes))
+                .map_err(|e| format!("cannot decode image: {e}"))?;
+            let (w, h) = (d.width() as u32, d.height() as u32);
+            let mut n = 0usize;
+            while n < MAX_FRAMES {
+                match d.read_next_frame() {
+                    Ok(Some(_)) => n += 1,
+                    Ok(None) => break,
+                    // A truncated tail: browsers show what is there, and so does `decode`.
+                    Err(_) if n > 0 => break,
+                    Err(e) => return Err(format!("cannot decode image: {e}")),
+                }
+            }
+            (w, h, n)
+        }
+        ImageFormat::Png => {
+            let r = png::Decoder::new(Cursor::new(bytes))
+                .read_info()
+                .map_err(|e| format!("cannot decode image: {e}"))?;
+            let info = r.info();
+            let n = info.animation_control.map_or(1, |a| a.num_frames.max(1) as usize);
+            (info.width, info.height, n)
+        }
+        ImageFormat::WebP => {
+            let d = image_webp::WebPDecoder::new(Cursor::new(bytes))
+                .map_err(|e| format!("cannot decode image: {e}"))?;
+            let (w, h) = d.dimensions();
+            let n = d.num_frames().max(1) as usize; // 0 for a still
+            (w, h, n)
+        }
+        _ => {
+            let (w, h) = image::ImageReader::with_format(Cursor::new(bytes), format)
+                .into_dimensions()
+                .map_err(|e| format!("cannot decode image: {e}"))?;
+            (w, h, 1)
+        }
+    };
+    if w == 0 || h == 0 {
+        return Err("image is empty".into());
+    }
+    if n == 0 {
+        return Err("image has no frames".into());
+    }
+    Ok((w, h, n.min(MAX_FRAMES)))
 }
 
 /// Decodes `bytes` and fits every frame within `max_w` x `max_h`, keeping
