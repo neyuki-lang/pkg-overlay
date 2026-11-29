@@ -365,7 +365,7 @@ fn prepare(req: ShowReq) -> Result<Sprite, String> {
     } else {
         5.0
     };
-    let duration = req.duration.unwrap_or(default_secs).clamp(0.2, 120.0);
+    let duration = req.duration.unwrap_or(default_secs).clamp(0.2, 86_400.0);
     let fade = req.fade.unwrap_or(0.35).clamp(0.0, duration / 2.0);
 
     // Without x/y: a random spot that keeps the whole sprite on screen.
@@ -448,8 +448,8 @@ fn show(a: &[Value]) -> Result<i64, String> {
     send(Job::Show(ShowReq {
         id,
         bytes,
-        width: field_f64(&opts, "width")?.unwrap_or(0.3).clamp(0.02, 1.0),
-        max_height: field_f64(&opts, "maxHeight")?.unwrap_or(0.9).clamp(0.02, 1.0),
+        width: field_f64(&opts, "width")?.unwrap_or(0.3).clamp(0.02, 10.0),
+        max_height: field_f64(&opts, "maxHeight")?.unwrap_or(0.9).clamp(0.02, 10.0),
         duration: field_f64(&opts, "duration")?,
         fade: field_f64(&opts, "fade")?,
         x: field_f64(&opts, "x")?,

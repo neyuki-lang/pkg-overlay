@@ -1,6 +1,6 @@
 [package]
 name = "janis-overlay"
-version = "0.1.1"
+version = "0.1.2"
 description = "The native library of @janis/overlay"
 publish = false
 edition = "2024"

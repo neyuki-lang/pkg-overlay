@@ -1,6 +1,6 @@
 [package]
 name = "@janis/overlay"
-version = "0.1.1"
+version = "0.1.2"
 description = "Click-through, always-on-top animated image overlays (wlr-layer-shell on Wayland, override-redirect on X11, layered windows on Windows)"
 entry = "init.nyk"
 license = "MIT"

@@ -23,7 +23,7 @@ overlay.show(fs.readBuffer("bonk.gif"), { x = 0.5, y = 0.5, width = 0.25, durati
 `"auto"` (default), `"wayland"` or `"x11"` (Linux). Returns the backend in use (`wayland-layer-shell`, `x11`, `x11-shaped` or `windows-layered`); raises when none works.
 
 ## overlay.show(data: buffer | string, options: table?): number
-Options: `x`, `y` (center as screen fractions; random when nil), `width` (fraction of screen width, default 0.3), `maxHeight` (default 0.9), `duration` (seconds; default whole loops of about 4 s, stills 5 s), `fade` (default 0.35), `opacity`. Returns an id at once; the image appears when it is decoded. Data that is not an image raises; errors found while decoding are printed to stderr.
+Options: `x`, `y` (center as screen fractions; random when nil), `width` (fraction of screen width, default 0.3, up to 10: past 1 the sprite is cut at the screen edges), `maxHeight` (fraction of screen height, default 0.9, up to 10), `duration` (seconds, up to a day; default whole loops of about 4 s, stills 5 s), `fade` (default 0.35), `opacity`. Returns an id at once; the image appears when it is decoded. Data that is not an image raises; errors found while decoding are printed to stderr.
 
 ## overlay.probe(data): (width, height, frames)
 Reads only the headers, so it is cheap.
